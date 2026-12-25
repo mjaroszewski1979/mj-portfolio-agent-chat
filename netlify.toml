@@ -1,0 +1,26 @@
+# Netlify configuration — static portfolio + serverless RAG chat function.
+#
+# The site is pre-built into ./dist by a tiny dependency-free Node script, so
+# server code, SQL migrations and tests are never deployed as static files.
+# The Netlify Function lives outside the publish directory and is routed to
+# /api/chat by `export const config = { path: "/api/chat" }` in chat.mjs.
+#
+# Environment variables (GEMINI_API_KEY, SUPABASE_URL, SUPABASE_SECRET_KEY, ...)
+# are configured in the Netlify UI: Project configuration -> Environment variables.
+
+[build]
+  command = "node scripts/build-static.mjs"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "24"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
+# Przepisywanie adresu: /api/chat -> funkcja chat
+[[redirects]]
+  from = "/api/chat"
+  to = "/.netlify/functions/chat"
+  status = 200
