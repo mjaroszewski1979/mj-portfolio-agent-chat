@@ -7,7 +7,9 @@
      1. Validate the request (method, origin, size, message, history, limits).
      2. Embed the visitor's question with Gemini `gemini-embedding-001`
         (768 dimensions, taskType RETRIEVAL_QUERY — matches the `portfolio_data`
-        embeddings generated with taskType RETRIEVAL_DOCUMENT).
+        embeddings generated with taskType RETRIEVAL_DOCUMENT). Short follow-up
+        questions (English or Polish) are prefixed with the last standalone
+        user question so retrieval keeps the topic.
      3. Retrieve the most similar chunks from Supabase pgvector by calling the
         `match_portfolio_documents` SQL function via PostgREST RPC.
      4. Generate the grounded answer with Gemini `gemini-3.5-flash-lite`.
@@ -544,26 +546,67 @@ async function describeFailedResponse(response) {
    Step 1 — embed the visitor's question
    ========================================================================== */
 
+// English and Polish phrases that usually open a follow-up question. The
+// trailing lookahead uses Unicode letters/digits (not \b) so Polish diacritics
+// are handled correctly, and single-letter starters ("a", "i") only match as
+// standalone words.
+const FOLLOW_UP_START =
+  /^(and|also|so|but|what about|how about|why|how so|tell me more|more about|what else|anything else|can you elaborate|elaborate|go on|continue|a|i|oraz|ale|więc|czyli|no a|no i|dlaczego|czemu|co jeszcze|coś jeszcze|coś więcej|więcej|rozwiń|powiedz więcej|opowiedz więcej|jak to)(?![\p{L}\p{N}])/iu;
+
+// Anaphoric references (English + Polish). Polish is pro-drop, so short
+// follow-ups often rely on pronouns such as "tam", "tego" or "go".
+const REFERENCE_WORDS =
+  /(?<![\p{L}\p{N}])(it|its|that|those|these|them|they|there|this one|the one|ones|tam|tym|tego|tej|nim|niej|nich|ich|tamten|tamtym|tamtego|go|mu|je|ją|jej)(?![\p{L}\p{N}])/iu;
+
+const MAX_TOPIC_CHARS = 500;
+const MAX_RETRIEVAL_QUERY_CHARS = 1000;
+
+function isFollowUp(text) {
+  const question = String(text || "").trim();
+  if (!question) {
+    return false;
+  }
+  const wordCount = question.split(/\s+/).filter(Boolean).length;
+  return (
+    FOLLOW_UP_START.test(question) ||
+    (wordCount <= 8 && REFERENCE_WORDS.test(question)) ||
+    wordCount <= 2
+  );
+}
+
 function buildRetrievalQuery(message, history) {
-  const previousUser = [...history].reverse().find(function (turn) {
-    return turn.role === "user";
-  });
-  if (!previousUser) {
+  if (!isFollowUp(message)) {
     return message;
   }
 
-  const wordCount = message.split(/\s+/).filter(Boolean).length;
-  const startsAsFollowUp =
-    /^(and|also|so|but|what about|how about|why|how so|tell me more|more about|what else|anything else|can you elaborate|elaborate|go on|continue)\b/i.test(
-      message
-    );
-  const hasAnaphora =
-    /\b(it|its|that|those|these|them|they|there|this one|the one|ones)\b/i.test(message);
-  const isFollowUp = startsAsFollowUp || (wordCount <= 8 && hasAnaphora);
-  if (!isFollowUp) {
+  // Walk back to the most recent standalone user question: it carries the
+  // topic, while intermediate turns may only be follow-ups themselves.
+  const userTurns = (Array.isArray(history) ? history : [])
+    .filter(function (turn) {
+      return turn && turn.role === "user" && typeof turn.content === "string";
+    })
+    .reverse();
+  const topic =
+    userTurns.find(function (turn) {
+      return !isFollowUp(turn.content);
+    }) || userTurns[userTurns.length - 1];
+  if (!topic) {
     return message;
   }
-  return (previousUser.content + "\n" + message).slice(0, 1000);
+
+  // Keep the current question intact; trim only the older topic if the
+  // combined query would exceed the budget.
+  const separator = "\n";
+  const messagePart = message.slice(0, MAX_RETRIEVAL_QUERY_CHARS);
+  const topicBudget = Math.max(
+    0,
+    Math.min(
+      MAX_TOPIC_CHARS,
+      MAX_RETRIEVAL_QUERY_CHARS - messagePart.length - separator.length
+    )
+  );
+  const topicPart = topic.content.trim().slice(0, topicBudget).trimEnd();
+  return topicPart ? topicPart + separator + messagePart : messagePart;
 }
 
 async function embedQuery(queryText, cfg) {

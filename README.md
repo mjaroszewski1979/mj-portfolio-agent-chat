@@ -145,7 +145,7 @@ node scripts/build-static.mjs
 node --test tests/chat-function.test.mjs    # or: npm test
 ```
 
-The tests start no network calls: `fetch` is mocked for Gemini embed/generate, Groq chat completions and the Supabase RPC. They cover validation, origin checks, rate limiting, small talk, no-context fallback, the full RAG pipeline, source labels, follow-up context, sanitized history, legacy JWT headers, env overrides, upstream failures, blocked replies, Groq fallback on 429/503/timeout, both-provider failures, Groq env overrides and the local KNOWLEDGE matcher.
+The tests start no network calls: `fetch` is mocked for Gemini embed/generate, Groq chat completions and the Supabase RPC. They cover validation, origin checks, rate limiting, small talk, no-context fallback, the full RAG pipeline, source labels, English/Polish follow-up context, sanitized history, legacy JWT headers, env overrides, upstream failures, blocked replies, Groq fallback on 429/503/timeout, both-provider failures, Groq env overrides and the local KNOWLEDGE matcher.
 
 ---
 
@@ -204,7 +204,7 @@ The frontend falls back to the local KNOWLEDGE base on any live request failure 
 
 ## RAG behaviour and prompt rules
 
-- **Query embedding:** `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent` with `x-goog-api-key`, `taskType: "RETRIEVAL_QUERY"` and `outputDimensionality: 768`. Short follow-ups (e.g. *"What bugs did it have?"*) are embedded together with the previous user question so retrieval still finds the right project; standalone questions are embedded alone.
+- **Query embedding:** `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent` with `x-goog-api-key`, `taskType: "RETRIEVAL_QUERY"` and `outputDimensionality: 768`. Short follow-ups in English or Polish (e.g. *"What bugs did it have?"*, *"a jakie tam były błędy?"*, *"Jak go testował?"*) are embedded together with the most recent standalone user question so retrieval still finds the right topic; standalone questions are embedded alone.
 - **Retrieval:** calls the Supabase RPC with `query_embedding`, `match_threshold` (default `0.45`) and `match_count` (default `8`). Cosine distance is used in SQL, so missing L2 normalisation in the indexed embeddings does not matter. Exact duplicates are removed and context is capped (~12,000 chars).
 - **Generation (primary):** `POST …/models/gemini-3.5-flash-lite:generateContent` with `systemInstruction`, multi-turn `contents` (`user`/`model`), `maxOutputTokens: 1536`, and `thinkingConfig.thinkingLevel` (default `LOW`). Sampling parameters (`temperature`, `topP`, `topK`, penalties) and deprecated `thinkingBudget` are deliberately omitted because this model ignores or rejects them.
 - **Generation (fallback):** if Gemini generation fails for any reason (429, 503, other 5xx/network errors, invalid JSON, empty reply or its 8 s timeout), the same chunks are sent to Groq via `POST https://api.groq.com/openai/v1/chat/completions` with `Authorization: Bearer $GROQ_API_KEY`, `model` (default `openai/gpt-oss-120b`), the same system prompt as a `system` message, sanitized `user`/`assistant` history and the same grounded user prompt. `max_completion_tokens` defaults to `2048`; `reasoning_effort` (default `low`) is sent only to `gpt-oss` models. If `GROQ_API_KEY` is unset, this step is skipped.

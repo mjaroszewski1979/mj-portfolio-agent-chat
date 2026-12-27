@@ -624,6 +624,60 @@ test("contextualises short follow-up questions for retrieval but not standalone 
   assert.equal(calls[0].body.content.parts[0].text, "How does he test AI agents?");
 });
 
+test("contextualises Polish follow-up questions", async function () {
+  const history = [
+    { role: "user", content: "Opowiedz o projekcie Bitcoin AI Agent" },
+    { role: "assistant", content: "To agent z RAG." },
+    { role: "user", content: "a jakie testy?" },
+    { role: "assistant", content: "Testy jednostkowe." }
+  ];
+
+  await callHandler({ message: "a jakie tam były błędy?", history });
+
+  assert.equal(
+    calls[0].body.content.parts[0].text,
+    "Opowiedz o projekcie Bitcoin AI Agent\na jakie tam były błędy?"
+  );
+});
+
+test("handles Polish anaphora, standalone questions and the retrieval query budget", async function () {
+  const history = [
+    { role: "user", content: "Opowiedz o projekcie Bitcoin AI Agent" },
+    { role: "assistant", content: "To agent z RAG." }
+  ];
+
+  await callHandler({ message: "Jakie tam były błędy?", history });
+  assert.equal(
+    calls[0].body.content.parts[0].text,
+    "Opowiedz o projekcie Bitcoin AI Agent\nJakie tam były błędy?"
+  );
+
+  installMockFetch();
+  await callHandler({ message: "Jak go testował?", history });
+  assert.equal(
+    calls[0].body.content.parts[0].text,
+    "Opowiedz o projekcie Bitcoin AI Agent\nJak go testował?"
+  );
+
+  installMockFetch();
+  await callHandler({ message: "Jakie są certyfikaty Macieja?", history });
+  assert.equal(calls[0].body.content.parts[0].text, "Jakie są certyfikaty Macieja?");
+
+  installMockFetch();
+  const topic = "x".repeat(500);
+  const longFollowUp = "a " + "y".repeat(498);
+  await callHandler({
+    message: longFollowUp,
+    history: [
+      { role: "user", content: topic },
+      { role: "assistant", content: "..." }
+    ]
+  });
+  const query = calls[0].body.content.parts[0].text;
+  assert.ok(query.length <= 1000);
+  assert.ok(query.endsWith("\n" + longFollowUp), "current follow-up must stay intact");
+});
+
 test("truncates and limits history before sending it to Gemini", async function () {
   const history = [];
   for (let index = 0; index < 12; index += 1) {
