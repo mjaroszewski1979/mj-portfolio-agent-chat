@@ -14,7 +14,7 @@
 --
 -- The Netlify Function calls this SQL function through PostgREST RPC:
 --   POST <SUPABASE_URL>/rest/v1/rpc/match_portfolio_documents
---   { "query_embedding": [...768 floats...], "match_threshold": 0.45, "match_count": 6 }
+--   { "query_embedding": [...768 floats...], "match_threshold": 0.45, "match_count": 8 }
 -- ============================================================================
 
 create extension if not exists vector with schema extensions;

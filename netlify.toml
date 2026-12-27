@@ -5,7 +5,7 @@
 # The Netlify Function lives outside the publish directory and is routed to
 # /api/chat by `export const config = { path: "/api/chat" }` in chat.mjs.
 #
-# Environment variables (GEMINI_API_KEY, SUPABASE_URL, SUPABASE_SECRET_KEY, ...)
+# Environment variables (GEMINI_API_KEY, GROQ_API_KEY, SUPABASE_URL, SUPABASE_SECRET_KEY, ...)
 # are configured in the Netlify UI: Project configuration -> Environment variables.
 
 [build]

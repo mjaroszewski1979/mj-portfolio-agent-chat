@@ -1,12 +1,26 @@
 /* ==========================================================================
-   AI Portfolio Agent — front-end chat controller (live RAG + local preview)
+   AI Portfolio Agent — front-end chat controller (live RAG + local fallback)
    --------------------------------------------------------------------------
    LIVE RAG BACKEND
    ----------------
    On Netlify, AI_CONFIG.endpoint = "/api/chat" is served by the serverless
    function `netlify/functions/chat.mjs` (Gemini embeddings + Supabase pgvector
-   via the `match_portfolio_documents` SQL function + gemini-3.5-flash-lite).
+   via the `match_portfolio_documents` SQL function + gemini-3.5-flash-lite,
+   with Groq `openai/gpt-oss-120b` as the generation fallback).
    API keys stay in Netlify environment variables and never reach this file.
+
+   FINAL FALLBACK — LOCAL KNOWLEDGE
+   --------------------------------
+   If the backend is unreachable, times out, is rate limited, or both Gemini
+   and Groq fail, the widget answers from the compact local KNOWLEDGE base
+   below (the same one used in preview mode) and labels the reply
+   "Local knowledge · fallback". Groq-generated replies are labelled
+   "Fallback model · Groq".
+
+   When the page is opened straight from disk (file://), a root-relative
+   endpoint cannot be reached. In that case — or when endpoint is explicitly
+   cleared — the widget answers from the local knowledge base and labels itself
+   as "Preview mode" with a "Preview · local knowledge" tag.
 
    Each message is sent as:
 
@@ -22,20 +36,14 @@
          ]
        }
 
-     Expected response (JSON):
+     Response (JSON):
        {
          "reply": "Grounded answer text (plain text or minimal markdown).",
          "sources": [
            { "label": "Experience", "url": "https://..." }  // url optional
-         ]
+         ],
+         "provider": "gemini" | "groq" | "local"
        }
-
-   LOCAL PREVIEW FALLBACK
-   ----------------------
-   When the page is opened straight from disk (file://), a root-relative
-   endpoint cannot be reached. In that case — or when endpoint is explicitly
-   cleared — the widget answers from the compact local knowledge base below and
-   labels itself as "Preview mode" with a "Preview · local knowledge" tag.
 
    All model output is HTML-escaped before rendering; only a tiny, safe markdown
    subset (bold, inline code, links, lists, paragraphs, headings as bold) is
@@ -53,6 +61,8 @@
     // unreachable; fall back to the local preview instead of showing an error.
     previewOnFileProtocol: true,
     historyLimit: 8,
+    // 30s browser budget; backend worst case is 23s (4s embed + 3s RPC +
+    // 8s Gemini + 8s Groq fallback).
     timeoutMs: 30000,
     demoDelayMs: [450, 850]
   };
@@ -243,6 +253,8 @@
         ["bitcoin", 2.6],
         ["btc", 3],
         ["bitcoin agent", 2.2],
+        ["bitcoin ai agent", 5],
+        ["bitcoin ai", 3.5],
         ["bitcoin project", 2],
         ["crypto", 2],
         ["streamlit", 2],
@@ -322,11 +334,58 @@
       answer: [
         "The **AI Portfolio Assistant** is the RAG system behind this page.",
         "",
-        "- **Pipeline:** a curated knowledge base (CV, projects, QA notes) is embedded and stored in **Supabase pgvector**. Relevant chunks are retrieved per question and **Gemini** generates a grounded answer from Maciej's documents instead of guessing.",
+        "- **Pipeline:** a curated knowledge base (CV, projects, QA notes) is embedded and stored in **Supabase pgvector**. Relevant chunks are retrieved per question and **Gemini** (`gemini-3.5-flash-lite`) generates a grounded answer from Maciej's documents instead of guessing.",
+        "- **Resilient fallback chain:** if Gemini returns 429/503, errors or times out, the same excerpts go to **Groq** (`openai/gpt-oss-120b`); if that also fails or the backend is unreachable, the browser answers from the compact local **KNOWLEDGE** base in `js/chat.js`.",
+        "- **Time budgets:** 4 s embedding, 3 s Supabase RPC, 8 s Gemini and 8 s Groq — at most 23 s when both models are tried, under the 30 s browser timeout.",
         "- **Evaluation:** the pipeline is evaluated with **Ragas** for faithfulness, answer relevancy and context quality (retrieval precision and recall), with explicit thresholds as quality gates.",
         "- **Code:** the Flask app, architecture notes and evaluation artifacts live in `flask-portfolio-ai-agent`.",
         "",
-        "Transparency note: this page currently runs in **preview mode** from a compact local knowledge file — the full RAG backend is connected separately via `AI_CONFIG.endpoint`."
+        "Transparency note: in **preview mode** (opened from disk or offline) or during a full backend outage, answers come from the compact local knowledge base; otherwise they come from the live RAG pipeline."
+      ].join("\n"),
+      sources: SOURCES.rag
+    },
+    {
+      id: "assistant-resilience",
+      keywords: [
+        ["fallback", 4],
+        ["failover", 4],
+        ["backup model", 4],
+        ["groq", 4],
+        ["groq fallback", 5],
+        ["local knowledge", 4],
+        ["local knowledge base", 5],
+        ["429", 4.5],
+        ["503", 4.5],
+        ["rate limit", 3.5],
+        ["rate limited", 3.5],
+        ["quota", 3],
+        ["overloaded", 3],
+        ["timeout", 3.5],
+        ["timed out", 3.5],
+        ["time out", 3],
+        ["unavailable", 3],
+        ["outage", 3.5],
+        ["down", 2.5],
+        ["offline", 3],
+        ["resilience", 3.5],
+        ["reliability", 3.5],
+        ["reliable", 3],
+        ["gemini down", 4],
+        ["gemini fails", 4],
+        ["gemini fail", 4],
+        ["gemini unavailable", 4],
+        ["what happens if", 2.5],
+        ["error handling", 3.5]
+      ],
+      answer: [
+        "The assistant is designed to keep answering even when Gemini is unavailable:",
+        "",
+        "- **Primary — Gemini:** `gemini-embedding-001` embeds the question for Supabase pgvector retrieval, then `gemini-3.5-flash-lite` generates the grounded answer.",
+        "- **Fallback — Groq:** if Gemini fails with 429, 503, a 5xx/network error, an empty reply or a timeout, the same retrieved excerpts are sent to Groq (`openai/gpt-oss-120b`) with the same grounding rules.",
+        "- **Final safety net — local KNOWLEDGE:** if both backend models fail, the backend is unreachable or the page runs in preview mode, the browser answers directly from the compact curated base in `js/chat.js`.",
+        "- **Time budgets:** 4 s embedding, 3 s Supabase RPC, 8 s Gemini and 8 s Groq — a worst case of 23 s when both models are tried, safely under the 30 s frontend timeout.",
+        "",
+        "Fallback replies are labelled in the chat so visitors can tell which path answered."
       ].join("\n"),
       sources: SOURCES.rag
     },
@@ -548,7 +607,7 @@
         ["notice", 2]
       ],
       answer: [
-        "My preview knowledge base doesn't include salary expectations, availability or notice period — those are best discussed with Maciej directly: [mjaropraca@gmail.com](mailto:mjaropraca@gmail.com) or +48 511 826 318.",
+        "My local knowledge base doesn't include salary expectations, availability or notice period — those are best discussed with Maciej directly: [mjaropraca@gmail.com](mailto:mjaropraca@gmail.com) or +48 511 826 318.",
         "",
         "What I can confirm: he is currently a **Test Automation Engineer at DomData** in Poznań and previously completed a **QA internship at Quality Island** in Warsaw."
       ].join("\n"),
@@ -713,6 +772,106 @@
       sources: SOURCES.github
     },
     {
+      id: "performance-gatling",
+      keywords: [
+        ["gatling", 4.5],
+        ["performance testing", 4],
+        ["performance test", 3.5],
+        ["performance engineering", 4],
+        ["load test", 4],
+        ["load testing", 4],
+        ["soak", 3.5],
+        ["soak test", 4],
+        ["endurance", 3],
+        ["spike", 3],
+        ["spike test", 4],
+        ["stress test", 4],
+        ["stress testing", 4],
+        ["catboost", 5],
+        ["ml analysis", 4],
+        ["ml model", 4],
+        ["predict test failures", 4],
+        ["test failures", 3.5],
+        ["bottleneck", 3],
+        ["synthetic test data", 3.5]
+      ],
+      answer: [
+        "Performance engineering is one of Maciej's core strengths:",
+        "",
+        "- **Gatling scenarios:** load, soak, endurance, spike and stress tests for microservices running on GCP and Kubernetes, using synthetic test data to expose bottlenecks.",
+        "- **Banking context:** designing performance and resilience scenarios for critical banking workflows on low-code platforms such as Ferryt.",
+        "- **Gatling + ML analysis:** a project with load/spike/soak tests for GCP/Kubernetes microservices and a **CatBoost** model that predicts test failures from Gatling logs.",
+        "",
+        "More repositories are on [GitHub](" + GITHUB + ")."
+      ].join("\n"),
+      sources: SOURCES.github
+    },
+    {
+      id: "banking-rag-qa",
+      keywords: [
+        ["banking regulations", 5],
+        ["banking regulation", 4.5],
+        ["regulations benchmark", 4.5],
+        ["rag benchmark", 4],
+        ["rag qa", 4],
+        ["rag qa framework", 5],
+        ["automated rag", 4.5],
+        ["gold dataset", 4],
+        ["false refusal", 4],
+        ["false refusals", 4],
+        ["false negative", 3],
+        ["hallucination", 3.5],
+        ["hallucination benchmark", 4],
+        ["out of context", 3],
+        ["adversarial", 2.5],
+        ["faithfulness", 3],
+        ["answer relevance", 3],
+        ["answer relevancy", 3]
+      ],
+      answer: [
+        "Maciej's **Automated RAG QA Framework** is a Ragas-based benchmark for a banking-regulations RAG system:",
+        "",
+        "- **Goal:** test hallucination and false-refusal behaviour against formal banking regulations.",
+        "- **Method:** a gold dataset with direct, synthesis, out-of-context and adversarial categories; Ragas scores **Faithfulness** and **Answer Relevance** against quality thresholds.",
+        "- **Debugging the harness:** he also investigates evaluation failures such as a Ragas benchmark false-negative refusal, calibrating prompts and checks so the harness itself is trustworthy."
+      ].join("\n"),
+      sources: SOURCES.rag
+    },
+    {
+      id: "web-api-automation",
+      keywords: [
+        ["selenium", 3.5],
+        ["playwright", 3.5],
+        ["page object", 4],
+        ["page factory", 4],
+        ["testng", 4],
+        ["maven", 3],
+        ["e2e", 3],
+        ["end to end", 3],
+        ["api contract", 4],
+        ["contract testing", 4],
+        ["contract test", 4],
+        ["postman collection", 4],
+        ["stateful", 3],
+        ["bruno", 3],
+        ["rest", 2.5],
+        ["swagger", 3],
+        ["openapi", 3],
+        ["api testing", 3],
+        ["api test", 3],
+        ["automation framework", 3.5]
+      ],
+      answer: [
+        "Maciej's automation experience spans UI, API and end-to-end testing:",
+        "",
+        "- **Java + Selenium:** end-to-end automation for a production e-commerce platform during his QA internship at Quality Island, using the Page Object Model and Page Factory with Java/TestNG/Maven tooling.",
+        "- **TypeScript + Playwright:** web and end-to-end automation suites.",
+        "- **API testing:** REST/Swagger/OpenAPI checks with Postman and Bruno, including a stateful Postman API contract-testing suite.",
+        "- **Repeatable standards:** maintaining automated regression checks and continuous execution pipelines for critical banking workflows."
+      ].join("\n"),
+      sources: SOURCES.github
+    },
+    {
       id: "resume",
       keywords: [
         ["resume", 4],
@@ -795,7 +954,7 @@
   ];
 
   var FALLBACK_ANSWER = [
-    "I don't have that detail in my preview knowledge base yet. I can answer questions about:",
+    "I don't have that detail in my local knowledge base. I can answer questions about:",
     "",
     "- Maciej's experience at **DomData** (including **Ferryt**) and **Quality Island**,",
     "- his **specializations and technical stack**,",
@@ -804,7 +963,7 @@
     "- how his **non-IT background** strengthens his QA work,",
     "- projects, certifications and how to **contact** him.",
     "",
-    "Once the full RAG backend is connected I'll answer from his complete knowledge base. You can also email [mjaropraca@gmail.com](mailto:mjaropraca@gmail.com)."
+    "The live assistant tries Gemini first, then Groq, and finally this local knowledge base — so if you're seeing this, the full RAG backend is temporarily unavailable or the page is in preview mode. You can also email [mjaropraca@gmail.com](mailto:mjaropraca@gmail.com)."
   ].join("\n");
 
   /* ========================================================================
@@ -1011,7 +1170,9 @@
           window.clearTimeout(timer);
           resolve({
             reply: reply,
-            sources: data && Array.isArray(data.sources) ? data.sources : []
+            sources: data && Array.isArray(data.sources) ? data.sources : [],
+            provider:
+              data && typeof data.provider === "string" ? data.provider : ""
           });
         })
         .catch(function (error) {
@@ -1077,7 +1238,7 @@
       if (modeEl) {
         modeEl.setAttribute("data-mode", mode);
         modeEl.title = isLive
-          ? "Connected to the RAG backend — answers are generated from Maciej's knowledge base."
+          ? "Connected to the RAG backend — Gemini primary, Groq fallback, local knowledge safety net."
           : "Preview mode — answers come from a small local knowledge file (the RAG backend is only reachable on the deployed site).";
       }
       if (modeLabel) {
@@ -1200,12 +1361,12 @@
       }
       col.appendChild(bubble);
 
-      if (role === "assistant" && options.showDemoTag) {
+      if (role === "assistant" && (options.metaTag || options.showDemoTag)) {
         var meta = document.createElement("div");
         meta.className = "chat-msg-meta";
         var tag = document.createElement("span");
         tag.className = "chat-tag-demo";
-        tag.textContent = "Preview · local knowledge";
+        tag.textContent = options.metaTag || "Preview · local knowledge";
         meta.appendChild(tag);
         col.appendChild(meta);
       }
@@ -1308,7 +1469,11 @@
             html: renderMarkdown(reply),
             sources:
               result && Array.isArray(result.sources) ? result.sources : [],
-            showDemoTag: !live
+            showDemoTag: !live,
+            metaTag:
+              live && result && result.provider === "groq"
+                ? "Fallback model · Groq"
+                : ""
           });
 
           history.push({ role: "user", content: message });
@@ -1326,6 +1491,38 @@
             return;
           }
           removeTyping();
+
+          // Final safety net: answer from the local KNOWLEDGE base when the
+          // backend (or both Gemini and Groq) is unavailable.
+          var localFallback = null;
+          try {
+            localFallback = findDemoAnswer(message);
+          } catch (fallbackError) {
+            localFallback = null;
+          }
+          if (localFallback && localFallback.answer) {
+            var localReply = localFallback.answer;
+            appendMessage({
+              role: "assistant",
+              html: renderMarkdown(localReply),
+              sources: Array.isArray(localFallback.sources)
+                ? localFallback.sources
+                : [],
+              metaTag: "Local knowledge · fallback"
+            });
+
+            history.push({ role: "user", content: message });
+            history.push({ role: "assistant", content: localReply });
+            var maxFallbackStored = (AI_CONFIG.historyLimit || 8) * 2;
+            if (history.length > maxFallbackStored) {
+              history = history.slice(-maxFallbackStored);
+            }
+
+            setPending(false);
+            scrollToBottom(true);
+            return;
+          }
+
           appendMessage({
             role: "assistant",
             html: renderMarkdown(failureMessageFor(error))

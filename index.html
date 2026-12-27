@@ -267,7 +267,7 @@
                         class="chat-mode"
                         id="chat-mode"
                         data-mode="online"
-                        title="Connected to the RAG backend — answers are generated from Maciej's knowledge base."
+                        title="Connected to the RAG backend — Gemini primary, Groq fallback, local knowledge safety net."
                       >
                         <i aria-hidden="true"></i>
                         <span id="chat-mode-label">Online · RAG</span>
@@ -374,8 +374,8 @@
                 <p class="chat-qa-note">
                   <span class="icon-shield" aria-hidden="true"></span>
                   <span>
-                    Powered by RAG (Supabase pgvector + Gemini) &amp; evaluated
-                    with Ragas.
+                    Powered by RAG (Supabase pgvector + Gemini, Groq fallback
+                    &amp; local-knowledge safety net) &amp; evaluated with Ragas.
                   </span>
                   <a
                     href="https://github.com/mjaroszewski1979/flask-portfolio-ai-agent"
@@ -556,8 +556,9 @@
                     <p class="project-desc">
                       The RAG system behind this page: a curated knowledge base
                       embedded in Supabase pgvector, grounded answers generated
-                      with Gemini, and the pipeline evaluated with Ragas for
-                      faithfulness, relevancy and context quality.
+                      with Gemini (Groq fallback + local-knowledge safety net),
+                      and the pipeline evaluated with Ragas for faithfulness,
+                      relevancy and context quality.
                     </p>
                     <div class="project-links">
                       <a

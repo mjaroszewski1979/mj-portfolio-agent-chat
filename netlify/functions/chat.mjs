@@ -10,9 +10,12 @@
         embeddings generated with taskType RETRIEVAL_DOCUMENT).
      3. Retrieve the most similar chunks from Supabase pgvector by calling the
         `match_portfolio_documents` SQL function via PostgREST RPC.
-     4. Ask Gemini `gemini-3.5-flash-lite` to answer strictly from the retrieved
-        chunks (grounded prompt, conversation history, prompt-injection rules).
-     5. Return { reply, sources } to `js/chat.js`.
+     4. Generate the grounded answer with Gemini `gemini-3.5-flash-lite`.
+        If Gemini fails (429, 503, 5xx, timeout, invalid/empty reply), retry the
+        same grounded generation with Groq `openai/gpt-oss-120b`.
+     5. Return { reply, sources, provider } to `js/chat.js`.
+        If every backend attempt fails, the browser falls back to the local
+        KNOWLEDGE base embedded in `js/chat.js` (the final safety net).
 
    Required environment variables (Netlify UI -> Environment variables):
      GEMINI_API_KEY       Google AI Studio / Gemini API key
@@ -21,26 +24,33 @@
                           (SUPABASE_SERVICE_ROLE_KEY is accepted as a legacy fallback)
 
    Optional environment variables:
-     GEMINI_MODEL (gemini-3.5-flash-lite)   GEMINI_THINKING_LEVEL (LOW)
-     GEMINI_MAX_OUTPUT_TOKENS (1536)        GEMINI_EMBEDDING_MODEL (gemini-embedding-001)
-     RAG_MATCH_COUNT (6)                    RAG_MATCH_THRESHOLD (0.45)
-     SUPABASE_MATCH_RPC (match_portfolio_documents)
+     GROQ_API_KEY                         Groq API key (enables the Groq fallback)
+     GEMINI_MODEL (gemini-3.5-flash-lite) GEMINI_THINKING_LEVEL (LOW)
+     GEMINI_MAX_OUTPUT_TOKENS (1536)      GEMINI_EMBEDDING_MODEL (gemini-embedding-001)
+     GROQ_MODEL (openai/gpt-oss-120b)     GROQ_MAX_OUTPUT_TOKENS (2048)
+     GROQ_REASONING_EFFORT (low)          RAG_MATCH_COUNT (8)
+     RAG_MATCH_THRESHOLD (0.45)           SUPABASE_MATCH_RPC (match_portfolio_documents)
      ALLOWED_ORIGINS (comma-separated extra browser origins)
-     RATE_LIMIT_MAX (20)                    RATE_LIMIT_WINDOW_MS (600000)
+     RATE_LIMIT_MAX (20)                  RATE_LIMIT_WINDOW_MS (600000)
 
    No npm dependencies: uses the built-in fetch / Request / Response APIs.
    ========================================================================== */
 
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
+const GROQ_API_BASE = "https://api.groq.com/openai/v1";
 
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
 const DEFAULT_EMBEDDING_MODEL = "gemini-embedding-001";
 const EMBEDDING_DIMENSIONS = 768; // must match vector(768) in Supabase
 const DEFAULT_MATCH_COUNT = 8;
 const DEFAULT_MATCH_THRESHOLD = 0.45;
 const DEFAULT_MAX_OUTPUT_TOKENS = 1536;
+const DEFAULT_GROQ_MAX_OUTPUT_TOKENS = 2048;
 const DEFAULT_THINKING_LEVEL = "LOW";
 const ALLOWED_THINKING_LEVELS = new Set(["MINIMAL", "LOW", "MEDIUM", "HIGH"]);
+const DEFAULT_GROQ_REASONING_EFFORT = "low";
+const ALLOWED_GROQ_REASONING_EFFORTS = new Set(["low", "medium", "high"]);
 const DEFAULT_MATCH_RPC = "match_portfolio_documents";
 
 const MAX_MESSAGE_CHARS = 500;
@@ -56,12 +66,15 @@ const MAX_SOURCES = 4;
 const DEFAULT_RATE_LIMIT_MAX = 20;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 
-// Worst-case total (6 + 5 + 15 = 26s) stays comfortably under the 30s
-// browser timeout set in js/chat.js.
+// Worst-case total including the Groq fallback:
+// 4s embed + 3s Supabase RPC + 8s Gemini + 8s Groq = 23s, leaving a 7s
+// margin under the 30s browser timeout set in js/chat.js. Gemini-only
+// requests time out after at most 15s.
 const UPSTREAM_TIMEOUT_MS = {
-  embed: 6000,
-  rpc: 5000,
-  generate: 15000
+  embed: 4000,
+  rpc: 3000,
+  generate: 8000,
+  groq: 8000
 };
 
 const CONTACT_EMAIL = "mjaropraca@gmail.com";
@@ -245,11 +258,18 @@ function readRagConfig(env) {
     ? requestedThinking
     : DEFAULT_THINKING_LEVEL;
 
+  const requestedGroqReasoning = cleanString(env.GROQ_REASONING_EFFORT).toLowerCase();
+  const groqReasoningEffort = ALLOWED_GROQ_REASONING_EFFORTS.has(requestedGroqReasoning)
+    ? requestedGroqReasoning
+    : DEFAULT_GROQ_REASONING_EFFORT;
+
   return {
     geminiApiKey,
+    groqApiKey: cleanString(env.GROQ_API_KEY),
     supabaseUrl,
     supabaseKey,
     geminiModel: cleanString(env.GEMINI_MODEL) || DEFAULT_GEMINI_MODEL,
+    groqModel: cleanString(env.GROQ_MODEL) || DEFAULT_GROQ_MODEL,
     embeddingModel: cleanString(env.GEMINI_EMBEDDING_MODEL) || DEFAULT_EMBEDDING_MODEL,
     embeddingDimensions: EMBEDDING_DIMENSIONS,
     thinkingLevel,
@@ -259,6 +279,13 @@ function readRagConfig(env) {
       256,
       8192
     ),
+    groqMaxOutputTokens: parseInteger(
+      env.GROQ_MAX_OUTPUT_TOKENS,
+      DEFAULT_GROQ_MAX_OUTPUT_TOKENS,
+      256,
+      8192
+    ),
+    groqReasoningEffort,
     matchCount: parseInteger(env.RAG_MATCH_COUNT, DEFAULT_MATCH_COUNT, 1, 12),
     matchThreshold: parseNumber(env.RAG_MATCH_THRESHOLD, DEFAULT_MATCH_THRESHOLD, -1, 1),
     matchRpc
@@ -841,6 +868,14 @@ function isBlockedFinishReason(reason) {
   );
 }
 
+function normalizeReply(text) {
+  return String(text || "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, MAX_REPLY_CHARS);
+}
+
 async function generateAnswer(message, history, chunks, cfg) {
   const modelId = cfg.geminiModel;
   const url = GEMINI_API_BASE + "/models/" + encodeURIComponent(modelId) + ":generateContent";
@@ -891,24 +926,22 @@ async function generateAnswer(message, history, chunks, cfg) {
   const candidate = data && Array.isArray(data.candidates) ? data.candidates[0] : null;
   const blockReason = data && data.promptFeedback && data.promptFeedback.blockReason;
   if (blockReason || (candidate && isBlockedFinishReason(candidate.finishReason))) {
-    return { blocked: true, reply: "" };
+    return { blocked: true, reply: "", provider: "gemini" };
   }
 
   const parts = candidate && candidate.content && Array.isArray(candidate.content.parts)
     ? candidate.content.parts
     : [];
-  const reply = parts
-    .filter(function (part) {
-      return part && part.thought !== true && typeof part.text === "string";
-    })
-    .map(function (part) {
-      return part.text;
-    })
-    .join("")
-    .replace(/\r\n?/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim()
-    .slice(0, MAX_REPLY_CHARS);
+  const reply = normalizeReply(
+    parts
+      .filter(function (part) {
+        return part && part.thought !== true && typeof part.text === "string";
+      })
+      .map(function (part) {
+        return part.text;
+      })
+      .join("")
+  );
 
   if (!reply) {
     throw new UpstreamError(
@@ -916,7 +949,156 @@ async function generateAnswer(message, history, chunks, cfg) {
       "Empty reply (finishReason=" + (candidate && candidate.finishReason ? candidate.finishReason : "none") + ")"
     );
   }
-  return { blocked: false, reply: reply };
+  return { blocked: false, reply: reply, provider: "gemini" };
+}
+
+/* ==========================================================================
+   Step 3b — Groq fallback (OpenAI-compatible chat completions)
+   ========================================================================== */
+
+function buildGroqMessages(history, message, chunks) {
+  const messages = [];
+  const turns = [];
+
+  for (const turn of history) {
+    const role = turn.role === "assistant" ? "assistant" : "user";
+    const previous = turns[turns.length - 1];
+    if (previous && previous.role === role) {
+      previous.content += "\n\n" + turn.content;
+    } else {
+      turns.push({ role: role, content: turn.content });
+    }
+  }
+
+  // The conversation should open with a user turn (after the system prompt).
+  while (turns.length && turns[0].role !== "user") {
+    turns.shift();
+  }
+
+  const finalText = buildUserPrompt(message, chunks);
+  const last = turns[turns.length - 1];
+  if (last && last.role === "user") {
+    last.content += "\n\n" + finalText;
+  } else {
+    turns.push({ role: "user", content: finalText });
+  }
+
+  messages.push({ role: "system", content: SYSTEM_PROMPT });
+  for (const turn of turns) {
+    messages.push(turn);
+  }
+  return messages;
+}
+
+async function generateAnswerWithGroq(message, history, chunks, cfg) {
+  const url = GROQ_API_BASE + "/chat/completions";
+  const payload = {
+    model: cfg.groqModel,
+    messages: buildGroqMessages(history, message, chunks),
+    max_completion_tokens: cfg.groqMaxOutputTokens
+  };
+  // reasoning_effort is only accepted by gpt-oss models on Groq; keep the
+  // fallback generic so GROQ_MODEL can point at non-reasoning models too.
+  if (/gpt-oss/i.test(cfg.groqModel)) {
+    payload.reasoning_effort = cfg.groqReasoningEffort;
+  }
+
+  let response;
+  try {
+    response = await fetchWithTimeout(
+      url,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + cfg.groqApiKey
+        },
+        body: JSON.stringify(payload)
+      },
+      UPSTREAM_TIMEOUT_MS.groq
+    );
+  } catch (error) {
+    if (error instanceof UpstreamError) {
+      throw new UpstreamError("groq-generate", error.detail, { timedOut: error.timedOut });
+    }
+    throw new UpstreamError(
+      "groq-generate",
+      "Network error: " + (error && error.message ? error.message : "unknown")
+    );
+  }
+
+  if (!response.ok) {
+    throw new UpstreamError("groq-generate", await describeFailedResponse(response));
+  }
+
+  let data;
+  try {
+    data = await response.json();
+  } catch (error) {
+    throw new UpstreamError("groq-generate", "Response was not valid JSON");
+  }
+
+  const choice = data && Array.isArray(data.choices) ? data.choices[0] : null;
+  const messageObj = choice && choice.message ? choice.message : null;
+  const finishReason =
+    choice && (choice.finish_reason || choice.finishReason)
+      ? choice.finish_reason || choice.finishReason
+      : "none";
+  if (
+    (messageObj && messageObj.refusal) ||
+    /^(content_filter|safety)$/i.test(String(finishReason || ""))
+  ) {
+    return { blocked: true, reply: "", provider: "groq" };
+  }
+
+  const reply = normalizeReply(messageObj && messageObj.content);
+  if (!reply) {
+    throw new UpstreamError("groq-generate", "Empty reply (finishReason=" + finishReason + ")");
+  }
+  return { blocked: false, reply: reply, provider: "groq" };
+}
+
+async function generateAnswerWithFallback(message, history, chunks, cfg, requestId) {
+  let geminiError;
+  try {
+    return await generateAnswer(message, history, chunks, cfg);
+  } catch (error) {
+    if (!(error instanceof UpstreamError)) {
+      throw error;
+    }
+    geminiError = error;
+  }
+
+  if (!cfg.groqApiKey) {
+    throw geminiError;
+  }
+
+  try {
+    const result = await generateAnswerWithGroq(message, history, chunks, cfg);
+    console.warn(
+      "[chat] " +
+        (requestId ? requestId + " " : "") +
+        "gemini-generate failed (" +
+        geminiError.detail +
+        "); using Groq fallback (" +
+        cfg.groqModel +
+        ")"
+    );
+    return result;
+  } catch (error) {
+    if (!(error instanceof UpstreamError)) {
+      throw error;
+    }
+    throw new UpstreamError(
+      "generate",
+      "Gemini failed (" +
+        geminiError.detail +
+        "); Groq fallback failed (" +
+        error.detail +
+        ")",
+      { timedOut: !!(geminiError.timedOut || error.timedOut) }
+    );
+  }
 }
 
 /* ==========================================================================
@@ -973,7 +1155,11 @@ export default async function handler(request, context = {}) {
 
     const smallTalk = detectSmallTalk(input.message);
     if (smallTalk) {
-      return jsonResponse({ reply: smallTalk.reply, sources: [] }, 200, corsHeaders);
+      return jsonResponse(
+        { reply: smallTalk.reply, sources: [], provider: "local" },
+        200,
+        corsHeaders
+      );
     }
 
     const retrievalQuery = buildRetrievalQuery(input.message, input.history);
@@ -981,16 +1167,34 @@ export default async function handler(request, context = {}) {
     const chunks = await retrieveChunks(embedding, cfg);
 
     if (!chunks.length) {
-      return jsonResponse({ reply: NO_CONTEXT_REPLY, sources: [] }, 200, corsHeaders);
+      return jsonResponse(
+        { reply: NO_CONTEXT_REPLY, sources: [], provider: "local" },
+        200,
+        corsHeaders
+      );
     }
 
-    const generation = await generateAnswer(input.message, input.history, chunks, cfg);
+    const generation = await generateAnswerWithFallback(
+      input.message,
+      input.history,
+      chunks,
+      cfg,
+      requestId
+    );
     if (generation.blocked) {
-      return jsonResponse({ reply: BLOCKED_REPLY, sources: [] }, 200, corsHeaders);
+      return jsonResponse(
+        { reply: BLOCKED_REPLY, sources: [], provider: generation.provider },
+        200,
+        corsHeaders
+      );
     }
 
     return jsonResponse(
-      { reply: generation.reply, sources: buildSources(chunks) },
+      {
+        reply: generation.reply,
+        sources: buildSources(chunks),
+        provider: generation.provider
+      },
       200,
       corsHeaders
     );
