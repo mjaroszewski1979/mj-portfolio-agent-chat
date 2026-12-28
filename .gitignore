@@ -8,4 +8,6 @@ dist/
 # Local secrets (set real values in the Netlify UI instead)
 .env
 .env.*
-!.env.example
+.venv/
+ragas_dataset.jsonl
+ragas_results.csv

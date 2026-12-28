@@ -1167,6 +1167,11 @@ function newRequestId() {
   return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
 }
 
+function isEvalRequest(request, env) {
+  const secret = (env.EVAL_SECRET || "").trim();
+  return secret.length >= 16 && request.headers.get("x-eval-secret") === secret;
+}
+
 export default async function handler(request, context = {}) {
   const requestId = newRequestId();
   const env = process.env;
@@ -1189,58 +1194,52 @@ export default async function handler(request, context = {}) {
       );
     }
 
-    const rateLimits = readRateLimitConfig(env);
-    enforceRateLimit(clientIp(request, context), rateLimits);
+    const isEval = isEvalRequest(request, env);
+if (!isEval) {
+  enforceRateLimit(clientIp(request, context), readRateLimitConfig(env));
+}
 
-    const cfg = readRagConfig(env);
-    const body = await readJsonBody(request);
-    const input = validateInput(body);
+const cfg = readRagConfig(env);
+const input = validateInput(await readJsonBody(request));
 
-    const smallTalk = detectSmallTalk(input.message);
-    if (smallTalk) {
-      return jsonResponse(
-        { reply: smallTalk.reply, sources: [], provider: "local" },
-        200,
-        corsHeaders
-      );
-    }
+let retrievalQuery = "";
+let chunks = [];
+const respond = (payload, route) =>
+  jsonResponse(
+    isEval
+      ? {
+          ...payload,
+          debug: {
+            route,
+            retrievalQuery,
+            contexts: chunks.map((c) => c.content),
+            model: cfg.geminiModel,
+            matchThreshold: cfg.matchThreshold,
+            matchCount: cfg.matchCount
+          }
+        }
+      : payload,
+    200,
+    corsHeaders
+  );
 
-    const retrievalQuery = buildRetrievalQuery(input.message, input.history);
-    const embedding = await embedQuery(retrievalQuery, cfg);
-    const chunks = await retrieveChunks(embedding, cfg);
+const smallTalk = detectSmallTalk(input.message);
+if (smallTalk) {
+  return respond({ reply: smallTalk.reply, sources: [] }, "small_talk");
+}
 
-    if (!chunks.length) {
-      return jsonResponse(
-        { reply: NO_CONTEXT_REPLY, sources: [], provider: "local" },
-        200,
-        corsHeaders
-      );
-    }
+retrievalQuery = buildRetrievalQuery(input.message, input.history);
+const embedding = await embedQuery(retrievalQuery, cfg);
+chunks = await retrieveChunks(embedding, cfg);
+if (!chunks.length) {
+  return respond({ reply: NO_CONTEXT_REPLY, sources: [] }, "no_context");
+}
 
-    const generation = await generateAnswerWithFallback(
-      input.message,
-      input.history,
-      chunks,
-      cfg,
-      requestId
-    );
-    if (generation.blocked) {
-      return jsonResponse(
-        { reply: BLOCKED_REPLY, sources: [], provider: generation.provider },
-        200,
-        corsHeaders
-      );
-    }
-
-    return jsonResponse(
-      {
-        reply: generation.reply,
-        sources: buildSources(chunks),
-        provider: generation.provider
-      },
-      200,
-      corsHeaders
-    );
+const generation = await generateAnswer(input.message, input.history, chunks, cfg);
+if (generation.blocked) {
+  return respond({ reply: BLOCKED_REPLY, sources: [] }, "blocked");
+}
+return respond({ reply: generation.reply, sources: buildSources(chunks) }, "answer");
   } catch (error) {
     if (error instanceof HttpError) {
       if (error.status >= 500) {
