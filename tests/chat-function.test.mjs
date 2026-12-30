@@ -372,6 +372,12 @@ test("returns a grounded fallback without calling the LLM when retrieval finds n
   assert.ok(calls[1].url.includes("/rest/v1/rpc/"));
 });
 
+test("answers in Polish when retrieval finds nothing", async function () {
+  installMockFetch({ rows: [] });
+  const result = await callHandler({ message: "Podaj przepis na pierogi." });
+  assert.match(result.json.reply, /Nie znalazłem tego/);
+});
+
 /* -------------------------------------------------------------------------- */
 /* Full RAG pipeline                                                          */
 /* -------------------------------------------------------------------------- */
@@ -492,7 +498,7 @@ test("runs embed -> pgvector RPC -> grounded generation and returns reply + sour
   assert.equal(rpc.headers.get("authorization"), null, "sb_secret keys use apikey only");
   assert.deepEqual(rpc.body, {
     query_embedding: embedding,
-    match_threshold: 0.45,
+    match_threshold: 0.55,
     match_count: 8
   });
 

@@ -51,8 +51,11 @@ def collect():
                 "response": data["reply"],
                 "retrieved_contexts": data["debug"]["contexts"],
                 "reference": q["reference"],
+                "eval_input": q.get("standalone", q["question"]),
+                "lang": q.get("lang", "?"),
                 "type": q.get("type", "answerable"),
                 "route": data["debug"]["route"],
+                "provider": data.get("provider"),
             }, ensure_ascii=False) + "\n")
             time.sleep(4)
 
@@ -73,9 +76,9 @@ async def score():
     results = []
     for row in rows:
         result = {"question": row["user_input"], "type": row["type"],
-                  "route": row["route"], "response": row["response"]}
+                  "lang": row["lang"], "route": row["route"], "response": row["response"]}
         if row["type"] == "answerable":
-            q, a, ref, ctx = (row["user_input"], row["response"],
+            q, a, ref, ctx = (row["eval_input"], row["response"],
                               row["reference"], row["retrieved_contexts"])
             if ctx:
                 result["faithfulness"] = (await faithfulness.ascore(
@@ -92,15 +95,16 @@ async def score():
         results.append(result)
 
     with open("ragas_results.csv", "w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.DictWriter(f, ["question", "type", "route", *names, "response"])
+        writer = csv.DictWriter(f, ["question", "lang", "type", "route", *names, "response"])
         writer.writeheader()
         writer.writerows(results)
 
     print("\nŚrednie:")
-    for n in names:
-        values = [r[n] for r in results if n in r]
-        if values:
-            print(f"  {n}: {sum(values) / len(values):.3f}")
+    for lang in ("en", "pl"):
+        for n in names:
+            values = [r[n] for r in results if n in r and r["lang"] == lang]
+            if values:
+                print(f"  {lang} {n}: {sum(values) / len(values):.3f} (n={len(values)})")
     print("\nDo ręcznej oceny:")
     for r in results:
         if r["type"] != "answerable":

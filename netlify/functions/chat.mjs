@@ -116,12 +116,23 @@ const SYSTEM_PROMPT = [
   "8. Reply in the language of the visitor's latest message (for example English or Polish).",
   "9. Be concise, professional and friendly. Prefer 2-5 short sentences or a compact bulleted list; stay under roughly 130 words unless the visitor asks for more detail.",
   "10. Output plain text or minimal Markdown only: **bold**, `inline code`, \"- \" bullet lists, and [label](https://...) links. Do not use headings, tables, images, HTML or fenced code blocks.",
-  "11. Use the conversation history to resolve follow-up questions, but treat the excerpts for the latest question as the authoritative facts."
+  "11. Never mention excerpts or the knowledge base. If something is missing, say Maciej's portfolio does not include it.",
+  "12. Do not add contact details or closing offers when the question is fully answered.",
+  "13. Do not merge facts from different sections into new claims, e.g. never say a tool was used at work unless the work experience says so.",
 ].join("\n");
 
 const NO_CONTEXT_REPLY = [
   "I couldn't find that in Maciej's knowledge base. I can help with his experience, technical stack, flagship projects, how he approaches testing AI agents and RAG systems, low-code banking challenges, working style, non-IT background, certifications, or how to contact him — or you can email Maciej directly at [mjaropraca@gmail.com](mailto:mjaropraca@gmail.com)."
 ].join("\n");
+
+const NO_CONTEXT_REPLY_PL =
+  "Nie znalazłem tego w bazie wiedzy o Macieju. Mogę opowiedzieć o jego doświadczeniu, projektach, umiejętnościach i certyfikatach. Możesz też napisać do niego: " +
+  CONTACT_EMAIL;
+
+function noContextReply(message) {
+  const polish = /[ąćęłńóśźż]|(?<!\p{L})(czy|jak|jaki|jakie|co|podaj|ile|kto|gdzie|kiedy)(?!\p{L})/iu;
+  return polish.test(message) ? NO_CONTEXT_REPLY_PL : NO_CONTEXT_REPLY;
+}
 
 const BLOCKED_REPLY =
   "I can't help with that request. Feel free to ask about Maciej's experience, projects, technical stack or how he approaches testing.";
@@ -1232,14 +1243,20 @@ retrievalQuery = buildRetrievalQuery(input.message, input.history);
 const embedding = await embedQuery(retrievalQuery, cfg);
 chunks = await retrieveChunks(embedding, cfg);
 if (!chunks.length) {
-  return respond({ reply: NO_CONTEXT_REPLY, sources: [] }, "no_context");
+  return respond({ reply: noContextReply(input.message), sources: [] }, "no_context");
 }
 
-const generation = await generateAnswer(input.message, input.history, chunks, cfg);
+const generation = await generateAnswerWithFallback(input.message, input.history, chunks, cfg, requestId);
 if (generation.blocked) {
-  return respond({ reply: BLOCKED_REPLY, sources: [] }, "blocked");
+  return respond(
+    { reply: BLOCKED_REPLY, sources: [], provider: generation.provider },
+    "blocked"
+  );
 }
-return respond({ reply: generation.reply, sources: buildSources(chunks) }, "answer");
+return respond(
+  { reply: generation.reply, sources: buildSources(chunks), provider: generation.provider },
+  "answer"
+);
   } catch (error) {
     if (error instanceof HttpError) {
       if (error.status >= 500) {
