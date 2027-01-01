@@ -11,3 +11,5 @@ dist/
 .venv/
 ragas_dataset.jsonl
 ragas_results.csv
+check_relevancy.py
+run_one.py

@@ -119,6 +119,7 @@ const SYSTEM_PROMPT = [
   "11. Never mention excerpts or the knowledge base. If something is missing, say Maciej's portfolio does not include it.",
   "12. Do not add contact details or closing offers when the question is fully answered.",
   "13. Do not merge facts from different sections into new claims, e.g. never say a tool was used at work unless the work experience says so.",
+  "14. When asked about certifications, list only the top ones and say there are more. Give a full list only if the visitor asks for all of them.",
 ].join("\n");
 
 const NO_CONTEXT_REPLY = [

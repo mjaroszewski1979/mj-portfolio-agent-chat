@@ -119,11 +119,10 @@
   "reference": "He has commercial testing experience on banking applications, hands-on AI evaluation with DeepEval, LLM-as-a-Judge and red-teaming, programs in Python, Java, TypeScript and JavaScript, and holds ISTQB Foundation Level.",
   "lang": "en"
  },
- {
-  "question": "docker?",
-  "reference": "Maciej zna Dockera i ma z niego certyfikat.",
-  "standalone": "Czy Maciej zna Dockera?",
-  "lang": "pl"
+ {"question": "docker?", 
+  "standalone": "Does Maciej know Docker?",
+  "reference": "Maciej knows Docker and holds a Docker certificate.", 
+  "lang": "en"
  },
  {
   "question": "kontakt",
@@ -138,7 +137,7 @@
  },
  {
   "question": "certyfikaty google",
-  "reference": "Ma odznaki umiejętności i kursy Google Cloud.",
+  "reference": "Deploy Multi-Agent Architectures, Build a Smart Cloud Application with Vibe Coding and MCP, Develop AI-Powered Prototypes in Google AI Studio, Discover and Protect Sensitive Data Across Your Ecosystem, Use Machine Learning APIs on Google Cloud",
   "standalone": "Jakie certyfikaty Google ma Maciej?",
   "lang": "pl"
  },
