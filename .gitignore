@@ -13,4 +13,6 @@ ragas_dataset.jsonl
 ragas_results.csv
 check_relevancy.py
 run_one.py
-__pycache__*
+__pycache__/
+*.py[cod]
+*$py.class
